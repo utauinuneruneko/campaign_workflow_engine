@@ -8,20 +8,19 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/utauinuneruneko/campaign_workflow_engine/delivery"
 	"github.com/utauinuneruneko/campaign_workflow_engine/models"
 	"github.com/utauinuneruneko/campaign_workflow_engine/repo"
 	"gorm.io/gorm"
 )
 
-type workflowDeliveryRequest struct {
-	Amount int64 `json:"amount" binding:"required,gt=0"`
-}
+const maxDeliverySyncAttempts = 3
 
 var (
-	errWorkflowNotRunning         = errors.New("workflow is not running")
-	errWorkflowDeliveryClosed     = errors.New("workflow delivery period is closed")
-	errSpendExceedsWorkflowBudget = errors.New("amount exceeds remaining workflow budget")
-	errSpendExceedsCampaignBudget = errors.New("amount exceeds remaining campaign budget")
+	errWorkflowNotRunning     = errors.New("workflow is not running")
+	errWorkflowDeliveryClosed = errors.New("workflow delivery period is closed")
+	errDeliverySyncConflict   = errors.New("delivery sync conflict")
+	errDeliveryPlatform       = errors.New("delivery platform unavailable")
 )
 
 func (h *WorkerHandler) WorkflowDelivery(c *gin.Context) {
@@ -30,17 +29,26 @@ func (h *WorkerHandler) WorkflowDelivery(c *gin.Context) {
 		return
 	}
 
-	var req workflowDeliveryRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	task, err := repo.NewWorkflowRepository(h.worker.GetDB()).GetByID(workflowID)
+	if err != nil {
+		h.respondWorkflowDelivery(c, err, models.WorkflowTask{}, models.DeliveryMetric{})
+		return
+	}
+	if task.Status != models.WorkflowTaskStatusRunning {
+		h.respondWorkflowDelivery(c, errWorkflowNotRunning, task, models.DeliveryMetric{})
 		return
 	}
 
-	var updated models.WorkflowTask
-	err := h.worker.GetDB().Transaction(func(tx *gorm.DB) error {
-		return h.recordDelivery(tx, workflowID, req.Amount, &updated)
-	})
-	h.respondWorkflowDelivery(c, err, updated)
+	snapshot, err := h.platform.FetchMetrics(strconv.FormatInt(workflowID, 10))
+	if err != nil {
+		h.respondWorkflowDelivery(c, fmt.Errorf("%w: %v", errDeliveryPlatform, err), task, models.DeliveryMetric{})
+		return
+	}
+
+	var updatedTask models.WorkflowTask
+	var updatedMetric models.DeliveryMetric
+	err = h.runDeliverySync(workflowID, snapshot, &updatedTask, &updatedMetric)
+	h.respondWorkflowDelivery(c, err, updatedTask, updatedMetric)
 }
 
 func parseWorkflowID(c *gin.Context) (int64, bool) {
@@ -52,148 +60,183 @@ func parseWorkflowID(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-func (h *WorkerHandler) recordDelivery(
+func (h *WorkerHandler) runDeliverySync(
+	workflowID int64,
+	snapshot delivery.Metrics,
+	updatedTask *models.WorkflowTask,
+	updatedMetric *models.DeliveryMetric,
+) error {
+	for attempt := 0; attempt < maxDeliverySyncAttempts; attempt++ {
+		err := h.worker.GetDB().Transaction(func(tx *gorm.DB) error {
+			return h.applyDeliverySnapshot(tx, workflowID, snapshot, updatedTask, updatedMetric)
+		})
+		if errors.Is(err, errDeliverySyncConflict) {
+			continue
+		}
+		return err
+	}
+	return errDeliverySyncConflict
+}
+
+func (h *WorkerHandler) applyDeliverySnapshot(
 	tx *gorm.DB,
 	workflowID int64,
-	amount int64,
-	updated *models.WorkflowTask,
+	snapshot delivery.Metrics,
+	updatedTask *models.WorkflowTask,
+	updatedMetric *models.DeliveryMetric,
 ) error {
-	task, campaign, err := h.loadDeliveryEntities(tx, workflowID)
+	now := time.Now()
+
+	task, err := repo.NewWorkflowRepository(tx).GetByID(workflowID)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if err := validateDelivery(task, campaign, amount, now); err != nil {
+	if task.Status != models.WorkflowTaskStatusRunning {
+		return errWorkflowNotRunning
+	}
+
+	campaign, err := repo.NewCampaignRepository(tx).GetByID(task.CampaignID)
+	if err != nil {
 		return err
 	}
-	if err := recordWorkflowSpend(tx, task, amount, now); err != nil {
+	if campaign.Status != models.CampaignStatusDelivering || !campaign.EndTime.After(now) {
+		return errWorkflowDeliveryClosed
+	}
+
+	metricRepo := repo.NewDeliveryMetricRepository(tx)
+	metric, hasMetric, err := h.loadMetric(metricRepo, workflowID)
+	if err != nil {
 		return err
 	}
-	if err := recordCampaignSpend(tx, campaign, amount, now); err != nil {
-		return err
+	currentSpend := int64(0)
+	if hasMetric {
+		currentSpend = metric.Spend
 	}
-	updatedTask, err := repo.NewWorkflowRepository(tx).GetByID(task.ID)
+
+	delta := clampDelta(snapshot.Spend-currentSpend, task.Budget-currentSpend)
+	delta = clampDelta(delta, campaign.Budget-campaign.SpentBudget)
+	newSpend := currentSpend + delta
+	reportedAt := snapshot.ReportedAt
+	if reportedAt.IsZero() {
+		reportedAt = now
+	}
+
+	interactions := map[string]interface{}{
+		"impressions": snapshot.Impressions,
+		"clicks":      snapshot.Clicks,
+		"likes":       snapshot.Likes,
+		"comments":    snapshot.Comments,
+		"reported_at": reportedAt,
+	}
+
+	switch {
+	case !hasMetric:
+		created, err := metricRepo.CreateIfAbsent(&models.DeliveryMetric{
+			WorkflowTaskID: workflowID,
+			Impressions:    snapshot.Impressions,
+			Clicks:         snapshot.Clicks,
+			Likes:          snapshot.Likes,
+			Comments:       snapshot.Comments,
+			Spend:          newSpend,
+			ReportedAt:     reportedAt,
+		})
+		if err != nil {
+			return err
+		}
+		if created == 0 {
+			return errDeliverySyncConflict
+		}
+	case delta > 0:
+		interactions["spend"] = newSpend
+		rows, err := metricRepo.CASUpdateSpendByTaskID(workflowID, currentSpend, interactions)
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return errDeliverySyncConflict
+		}
+	default:
+		if _, err := metricRepo.UpdateByTaskID(workflowID, interactions); err != nil {
+			return err
+		}
+	}
+
+	if newSpend >= task.Budget {
+		if _, err := repo.NewWorkflowRepository(tx).MarkSuccessIfRunning(task.ID, now); err != nil {
+			return err
+		}
+	}
+
+	if delta > 0 {
+		rows, err := repo.NewCampaignRepository(tx).AddSpentBudget(campaign.ID, delta)
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return errDeliverySyncConflict
+		}
+	}
+
+	reloadedTask, err := repo.NewWorkflowRepository(tx).GetByID(task.ID)
 	if err != nil {
 		return fmt.Errorf("reload workflow task: %w", err)
 	}
-	*updated = updatedTask
+	reloadedMetric, err := metricRepo.GetByTaskID(workflowID)
+	if err != nil {
+		return fmt.Errorf("reload delivery metric: %w", err)
+	}
+	*updatedTask = reloadedTask
+	*updatedMetric = reloadedMetric
 	return nil
 }
 
-func (h *WorkerHandler) loadDeliveryEntities(
-	tx *gorm.DB,
+func (h *WorkerHandler) loadMetric(
+	metricRepo *repo.DeliveryMetricRepository,
 	workflowID int64,
-) (models.WorkflowTask, models.Campaign, error) {
-	task, err := repo.NewWorkflowRepository(tx).GetByID(workflowID)
-	if err != nil {
-		return models.WorkflowTask{}, models.Campaign{}, err
+) (models.DeliveryMetric, bool, error) {
+	metric, err := metricRepo.GetByTaskID(workflowID)
+	if err == nil {
+		return metric, true, nil
 	}
-	campaign, err := repo.NewCampaignRepository(tx).GetByID(task.CampaignID)
-	if err != nil {
-		return models.WorkflowTask{}, models.Campaign{}, err
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.DeliveryMetric{}, false, nil
 	}
-	return task, campaign, nil
+	return models.DeliveryMetric{}, false, err
 }
 
-func validateDelivery(
-	task models.WorkflowTask,
-	campaign models.Campaign,
-	amount int64,
-	now time.Time,
-) error {
-	if task.Status != models.WorkflowTaskStatusRunning {
-		return errWorkflowNotRunning
+// clampDelta 把增量限制在当前允许的剩余额度内。
+func clampDelta(delta, remaining int64) int64 {
+	if delta <= 0 || remaining <= 0 {
+		return 0
 	}
-	if amount > task.Budget-task.SpentBudget {
-		return errSpendExceedsWorkflowBudget
+	if delta > remaining {
+		return remaining
 	}
-	if campaign.Status != models.CampaignStatusDelivering ||
-		!campaign.EndTime.After(now) ||
-		!task.PredictedEndTime.After(now) {
-		return errWorkflowDeliveryClosed
-	}
-	if amount > campaign.Budget-campaign.SpentBudget {
-		return errSpendExceedsCampaignBudget
-	}
-	return nil
-}
-
-func recordWorkflowSpend(
-	tx *gorm.DB,
-	task models.WorkflowTask,
-	amount int64,
-	now time.Time,
-) error {
-	if task.Status != models.WorkflowTaskStatusRunning {
-		return errWorkflowNotRunning
-	}
-	if amount > task.Budget-task.SpentBudget {
-		return errSpendExceedsWorkflowBudget
-	}
-
-	updates := map[string]interface{}{
-		"spent_budget": task.SpentBudget + amount,
-	}
-	if task.SpentBudget+amount >= task.Budget {
-		updates["status"] = models.WorkflowTaskStatusSuccess
-		updates["real_end_time"] = now
-	}
-	rows, err := repo.NewWorkflowRepository(tx).UpdateByID(task.ID, updates)
-	if err != nil {
-		return fmt.Errorf("record workflow spend: %w", err)
-	}
-	if rows == 0 {
-		return errSpendExceedsWorkflowBudget
-	}
-	return nil
-}
-
-func recordCampaignSpend(
-	tx *gorm.DB,
-	campaign models.Campaign,
-	amount int64,
-	now time.Time,
-) error {
-	if campaign.Status != models.CampaignStatusDelivering ||
-		!campaign.EndTime.After(now) ||
-		amount > campaign.Budget-campaign.SpentBudget {
-		return errSpendExceedsCampaignBudget
-	}
-
-	rows, err := repo.NewCampaignRepository(tx).UpdateByID(campaign.ID, map[string]interface{}{
-		"spent_budget": campaign.SpentBudget + amount,
-	})
-	if err != nil {
-		return fmt.Errorf("record campaign spend: %w", err)
-	}
-	if rows == 0 {
-		return errSpendExceedsCampaignBudget
-	}
-	return nil
+	return delta
 }
 
 func (h *WorkerHandler) respondWorkflowDelivery(
 	c *gin.Context,
 	err error,
-	updated models.WorkflowTask,
+	task models.WorkflowTask,
+	metric models.DeliveryMetric,
 ) {
 	switch {
 	case err == nil:
 		c.JSON(http.StatusOK, gin.H{
-			"workflow": updated,
-			"status":   updated.Status,
+			"workflow": task,
+			"metric":   metric,
 		})
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "workflow not found"})
 	case errors.Is(err, errWorkflowNotRunning),
 		errors.Is(err, errWorkflowDeliveryClosed):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-	case errors.Is(err, errSpendExceedsWorkflowBudget),
-		errors.Is(err, errSpendExceedsCampaignBudget):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+	case errors.Is(err, errDeliveryPlatform):
+		c.JSON(http.StatusBadGateway, gin.H{"error": errDeliveryPlatform.Error()})
+	case errors.Is(err, errDeliverySyncConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "concurrent delivery sync, please retry"})
 	default:
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to record workflow delivery",
-		})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to sync workflow delivery"})
 	}
 }

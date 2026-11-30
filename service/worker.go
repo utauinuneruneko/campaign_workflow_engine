@@ -353,8 +353,11 @@ func workflowWindow(
 		startAt = now
 	}
 
-	if startAt.Before(campaign.StartTime) {
-		startAt = campaign.StartTime
+	// Clamp startAt to now so that the workflow never starts in the past.
+	// This ensures remainingDuration is measured from the point the task
+	// actually starts, which the budget formula below requires.
+	if startAt.Before(now) {
+		startAt = now
 	}
 
 	remainingDuration := campaign.EndTime.Sub(startAt)
@@ -364,9 +367,12 @@ func workflowWindow(
 
 	if isFirst {
 		// Preserve the existing first-task policy: include the campaign's
-		// partial-week remainder in the first workflow's duration.
+		// partial-week remainder in the first workflow's duration, but only
+		// when we're starting from the campaign start (not a late start).
 		totalDuration := campaign.EndTime.Sub(campaign.StartTime)
-		duration += totalDuration % WorkflowPeriod
+		if startAt.Equal(campaign.StartTime) {
+			duration += totalDuration % WorkflowPeriod
+		}
 	}
 
 	if duration > remainingDuration {

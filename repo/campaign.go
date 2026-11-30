@@ -60,6 +60,18 @@ func (r *CampaignRepository) UpdateByID(
 	return result.RowsAffected, nil
 }
 
+// AddSpentBudget atomically increments spent_budget, refusing to exceed budget.
+// A zero affected row count means the campaign has insufficient remaining budget.
+func (r *CampaignRepository) AddSpentBudget(id int64, amount int64) (int64, error) {
+	result := r.db.Model(&models.Campaign{}).
+		Where("id = ? AND spent_budget + ? <= budget", id, amount).
+		Update("spent_budget", gorm.Expr("spent_budget + ?", amount))
+	if result.Error != nil {
+		return 0, fmt.Errorf("add campaign %d spent budget: %w", id, result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
 func (r *CampaignRepository) DeleteByID(id int64) error {
 	if err := r.db.Delete(&models.Campaign{}, id).Error; err != nil {
 		return fmt.Errorf("delete campaign %d: %w", id, err)

@@ -6,17 +6,22 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/utauinuneruneko/campaign_workflow_engine/delivery"
 	"github.com/utauinuneruneko/campaign_workflow_engine/internal"
 	"github.com/utauinuneruneko/campaign_workflow_engine/service"
 	"gorm.io/gorm"
 )
 
 type WorkerHandler struct {
-	worker *service.Worker
+	worker   *service.Worker
+	platform delivery.Platform
 }
 
-func NewWorkerHandler(db *gorm.DB) *WorkerHandler {
-	return &WorkerHandler{worker: service.NewWorker(db, internal.RealClock{})}
+func NewWorkerHandler(db *gorm.DB, platform delivery.Platform) *WorkerHandler {
+	return &WorkerHandler{
+		worker:   service.NewWorker(db, internal.RealClock{}),
+		platform: platform,
+	}
 }
 
 func (h *WorkerHandler) RunOnce(c *gin.Context) {
