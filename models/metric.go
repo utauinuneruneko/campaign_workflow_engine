@@ -5,16 +5,16 @@ import (
 )
 
 type DeliveryMetric struct {
-	ID               int64     `gorm:"primaryKey" json:"id"`
-	CampaignID       int64     `gorm:"not null;index" json:"campaign_id"`
-	Impressions      int64     `gorm:"not null" json:"impressions"`
-	Clicks           int64     `gorm:"not null" json:"clicks"`
-	Spend            float64   `gorm:"not null" json:"spend"`
-	OrganicTraffic   int64     `gorm:"not null" json:"organic_traffic"`
-	IncentiveTraffic int64     `gorm:"not null" json:"incentive_traffic"`
-	ReportedAt       time.Time `gorm:"not null;index" json:"reported_at"`
-	CreateTime       time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
-	ModifyTime       time.Time `gorm:"column:modify_time;autoUpdateTime" json:"modify_time"`
+	ID             int64     `gorm:"primaryKey" json:"id"`
+	WorkflowTaskID int64     `gorm:"not null;uniqueIndex" json:"workflow_task_id"`
+	Impressions    int64     `gorm:"not null;default:0" json:"impressions"`
+	Clicks         int64     `gorm:"not null;default:0" json:"clicks"`
+	Likes          int64     `gorm:"not null;default:0" json:"likes"`
+	Comments       int64     `gorm:"not null;default:0" json:"comments"`
+	Spend          int64     `gorm:"not null;default:0" json:"spend"`
+	ReportedAt     time.Time `gorm:"not null;index" json:"reported_at"`
+	CreateTime     time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
+	ModifyTime     time.Time `gorm:"column:modify_time;autoUpdateTime" json:"modify_time"`
 }
 
 type Settlement struct {

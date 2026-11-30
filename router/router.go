@@ -2,13 +2,14 @@ package router
 
 import (
 	"github.com/gin-gonic/gin"
+	"github.com/utauinuneruneko/campaign_workflow_engine/delivery"
 	"github.com/utauinuneruneko/campaign_workflow_engine/handler"
 	"gorm.io/gorm"
 )
 
 func RegisterRoutes(r *gin.Engine, db *gorm.DB) {
 	campaigns := handler.NewCampaignHandler(db)
-	workerHandler := handler.NewWorkerHandler(db)
+	workerHandler := handler.NewWorkerHandler(db, delivery.NewMockPlatform(delivery.MockOptions{}))
 
 	api := r.Group("/api/v1")
 	{

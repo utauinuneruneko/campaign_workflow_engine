@@ -2,6 +2,7 @@ package repo
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/utauinuneruneko/campaign_workflow_engine/models"
 	"gorm.io/gorm"
@@ -55,6 +56,22 @@ func (r *WorkflowRepository) UpdateByID(
 		Updates(updates)
 	if result.Error != nil {
 		return 0, fmt.Errorf("update workflow task %d: %w", id, result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+// MarkSuccessIfRunning promotes a running task to success. It deliberately
+// filters on status so the transition happens at most once; a zero affected
+// row count means the task was already terminal.
+func (r *WorkflowRepository) MarkSuccessIfRunning(id int64, realEndTime time.Time) (int64, error) {
+	result := r.db.Model(&models.WorkflowTask{}).
+		Where("id = ? AND status = ?", id, models.WorkflowTaskStatusRunning).
+		Updates(map[string]interface{}{
+			"status":        models.WorkflowTaskStatusSuccess,
+			"real_end_time": realEndTime,
+		})
+	if result.Error != nil {
+		return 0, fmt.Errorf("mark workflow %d success: %w", id, result.Error)
 	}
 	return result.RowsAffected, nil
 }

@@ -81,12 +81,11 @@ func (s *WorkflowTaskStatus) UnmarshalJSON(data []byte) error {
 }
 
 type WorkflowTask struct {
-	ID          int64              `gorm:"primaryKey" json:"id"`
-	CampaignID  int64              `gorm:"not null;index" json:"campaign_id"`
-	Status      WorkflowTaskStatus `gorm:"type:TINYINT;not null;default:0;index" json:"status"`
-	Budget      int64              `gorm:"not null;default:0" json:"budget"`
-	SpentBudget int64              `gorm:"not null;default:0" json:"spent_budget"`
-	StartTime   time.Time          `gorm:"index" json:"start_time"`
+	ID         int64              `gorm:"primaryKey" json:"id"`
+	CampaignID int64              `gorm:"not null;index" json:"campaign_id"`
+	Status     WorkflowTaskStatus `gorm:"type:TINYINT;not null;default:0;index" json:"status"`
+	Budget     int64              `gorm:"not null;default:0" json:"budget"`
+	StartTime  time.Time          `gorm:"index" json:"start_time"`
 	// PredictedEndTime is the planned window end chosen when the task is created.
 	PredictedEndTime time.Time `gorm:"column:predicted_end_time;index" json:"predicted_end_time"`
 	// RealEndTime is set when the task reaches success or failure.
@@ -104,8 +103,8 @@ func (t *WorkflowTask) BeforeSave(*gorm.DB) error {
 	if !t.Status.IsValid() {
 		return fmt.Errorf("invalid workflow task status %d", t.Status)
 	}
-	if t.Budget < 0 || t.SpentBudget < 0 || t.SpentBudget > t.Budget {
-		return errors.New("workflow budget values are invalid")
+	if t.Budget < 0 {
+		return errors.New("workflow budget value is invalid")
 	}
 	return nil
 }
