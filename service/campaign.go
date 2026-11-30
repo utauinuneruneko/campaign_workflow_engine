@@ -130,12 +130,12 @@ func (s *CampaignService) createInitialTaskIfMissing(
 	}
 
 	initialTask := models.WorkflowTask{
-		CampaignID:     campaign.ID,
-		Status:         models.WorkflowTaskStatusPending,
-		StartTime:      campaign.StartTime,
-		EndTime:        campaign.EndTime,
-		Budget:         campaign.Budget,
-		IdempotencyKey: fmt.Sprintf("campaign-%d-initial-workflow", campaign.ID),
+		CampaignID:       campaign.ID,
+		Status:           models.WorkflowTaskStatusPending,
+		StartTime:        campaign.StartTime,
+		PredictedEndTime: campaign.EndTime,
+		Budget:           campaign.Budget,
+		IdempotencyKey:   fmt.Sprintf("campaign-%d-initial-workflow", campaign.ID),
 	}
 	return s.workflows.WithDB(tx).Create(&initialTask)
 }

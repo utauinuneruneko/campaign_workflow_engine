@@ -38,11 +38,12 @@ type createCampaignRequest struct {
 }
 
 type campaignWorkflowSummary struct {
-	ID        int64                     `json:"id"`
-	Status    models.WorkflowTaskStatus `json:"status"`
-	StartTime time.Time                 `json:"start_time"`
-	EndTime   time.Time                 `json:"end_time"`
-	Budget    int64                     `json:"budget"`
+	ID               int64                     `json:"id"`
+	Status           models.WorkflowTaskStatus `json:"status"`
+	StartTime        time.Time                 `json:"start_time"`
+	PredictedEndTime time.Time                 `json:"predicted_end_time"`
+	RealEndTime      *time.Time                `json:"real_end_time"`
+	Budget           int64                     `json:"budget"`
 }
 
 type campaignDetailResponse struct {
@@ -127,11 +128,12 @@ func (h *CampaignHandler) findCampaignWorkflows(
 			continue
 		}
 		workflows = append(workflows, campaignWorkflowSummary{
-			ID:        task.ID,
-			Status:    task.Status,
-			StartTime: task.StartTime,
-			EndTime:   task.EndTime,
-			Budget:    task.Budget,
+			ID:               task.ID,
+			Status:           task.Status,
+			StartTime:        task.StartTime,
+			PredictedEndTime: task.PredictedEndTime,
+			RealEndTime:      task.RealEndTime,
+			Budget:           task.Budget,
 		})
 	}
 	sort.Slice(workflows, func(i, j int) bool {
@@ -223,12 +225,12 @@ func (h *CampaignHandler) createInitialWorkflowIfDue(
 	}
 
 	workflow := models.WorkflowTask{
-		CampaignID:     campaign.ID,
-		Status:         models.WorkflowTaskStatusPending,
-		Budget:         campaign.Budget,
-		StartTime:      campaign.StartTime,
-		EndTime:        campaign.EndTime,
-		IdempotencyKey: fmt.Sprintf("campaign-%d-initial-workflow", campaign.ID),
+		CampaignID:       campaign.ID,
+		Status:           models.WorkflowTaskStatusPending,
+		Budget:           campaign.Budget,
+		StartTime:        campaign.StartTime,
+		PredictedEndTime: campaign.EndTime,
+		IdempotencyKey:   fmt.Sprintf("campaign-%d-initial-workflow", campaign.ID),
 	}
 	return repo.NewWorkflowRepository(tx).Create(&workflow)
 }

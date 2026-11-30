@@ -105,8 +105,11 @@ func TestCampaignCreatesFirstWorkflowWhenFakeTimeReachesStart(t *testing.T) {
 	if task.Status != models.WorkflowTaskStatusRunning {
 		t.Fatalf("task status=%v, want RUNNING", task.Status)
 	}
-	if !task.StartTime.Equal(start) || !task.EndTime.Equal(start.Add(8*24*time.Hour)) {
-		t.Fatalf("unexpected first workflow period: %v - %v", task.StartTime, task.EndTime)
+	if !task.StartTime.Equal(start) || !task.PredictedEndTime.Equal(start.Add(8*24*time.Hour)) {
+		t.Fatalf("unexpected first workflow period: %v - %v", task.StartTime, task.PredictedEndTime)
+	}
+	if task.RealEndTime != nil {
+		t.Fatalf("real end time = %v, want unset until the task finishes", task.RealEndTime)
 	}
 	if task.Budget != 800_000 {
 		t.Fatalf("first task budget=%d, want 800000", task.Budget)
@@ -133,17 +136,20 @@ func TestNextWorkflowWaitsForPreviousTerminalState(t *testing.T) {
 		t.Fatalf("tasks=%d before first terminal, want 1", count)
 	}
 
-	if err := db.Model(&models.WorkflowTask{}).Where("id = ?", first.ID).
-		Update("status", models.WorkflowTaskStatusSuccess).Error; err != nil {
+	finishedAt := first.StartTime.Add(24 * time.Hour)
+	if !finishedAt.Before(first.PredictedEndTime) {
+		t.Fatalf("finish %v is not before predicted end %v", finishedAt, first.PredictedEndTime)
+	}
+	fake.Set(finishedAt)
+	if err := db.Model(&models.WorkflowTask{}).Where("id = ?", first.ID).Updates(map[string]interface{}{
+		"status":        models.WorkflowTaskStatusSuccess,
+		"real_end_time": finishedAt,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	fake.Set(first.EndTime.Add(-time.Nanosecond))
-	if err := w.RunOnce(campaign.ID); !errors.Is(err, ErrNoPendingTask) {
-		t.Fatalf("before next start RunOnce=%v, want no task", err)
-	}
-	fake.Set(first.EndTime)
+
 	if err := w.RunOnce(campaign.ID); err != nil {
-		t.Fatalf("at next start RunOnce: %v", err)
+		t.Fatalf("after terminal state RunOnce: %v", err)
 	}
 	db.Model(&models.WorkflowTask{}).Where("campaign_id = ?", campaign.ID).Count(&count)
 	if count != 2 {
@@ -155,6 +161,12 @@ func TestNextWorkflowWaitsForPreviousTerminalState(t *testing.T) {
 	}
 	if second.Status != models.WorkflowTaskStatusRunning {
 		t.Fatalf("second status=%v, want RUNNING", second.Status)
+	}
+	if !second.StartTime.Equal(finishedAt) || !second.PredictedEndTime.Equal(finishedAt.Add(WorkflowPeriod)) {
+		t.Fatalf("second window = %v - %v, want start %v", second.StartTime, second.PredictedEndTime, finishedAt)
+	}
+	if second.RealEndTime != nil {
+		t.Fatalf("second real end time = %v, want unset", second.RealEndTime)
 	}
 }
 

@@ -66,7 +66,7 @@ func (h *WorkerHandler) recordDelivery(
 	if err := validateDelivery(task, campaign, amount, now); err != nil {
 		return err
 	}
-	if err := recordWorkflowSpend(tx, task, amount); err != nil {
+	if err := recordWorkflowSpend(tx, task, amount, now); err != nil {
 		return err
 	}
 	if err := recordCampaignSpend(tx, campaign, amount, now); err != nil {
@@ -109,7 +109,7 @@ func validateDelivery(
 	}
 	if campaign.Status != models.CampaignStatusDelivering ||
 		!campaign.EndTime.After(now) ||
-		!task.EndTime.After(now) {
+		!task.PredictedEndTime.After(now) {
 		return errWorkflowDeliveryClosed
 	}
 	if amount > campaign.Budget-campaign.SpentBudget {
@@ -122,6 +122,7 @@ func recordWorkflowSpend(
 	tx *gorm.DB,
 	task models.WorkflowTask,
 	amount int64,
+	now time.Time,
 ) error {
 	if task.Status != models.WorkflowTaskStatusRunning {
 		return errWorkflowNotRunning
@@ -135,6 +136,7 @@ func recordWorkflowSpend(
 	}
 	if task.SpentBudget+amount >= task.Budget {
 		updates["status"] = models.WorkflowTaskStatusSuccess
+		updates["real_end_time"] = now
 	}
 	rows, err := repo.NewWorkflowRepository(tx).UpdateByID(task.ID, updates)
 	if err != nil {

@@ -31,6 +31,11 @@ func (s WorkflowTaskStatus) String() string {
 	}
 	return names[s]
 }
+
+func (s WorkflowTaskStatus) IsTerminal() bool {
+	return s == WorkflowTaskStatusSuccess || s == WorkflowTaskStatusFailed
+}
+
 func (s WorkflowTaskStatus) Value() (driver.Value, error) {
 	if !s.IsValid() {
 		return nil, fmt.Errorf("invalid workflow task status %d", s)
@@ -76,19 +81,23 @@ func (s *WorkflowTaskStatus) UnmarshalJSON(data []byte) error {
 }
 
 type WorkflowTask struct {
-	ID             int64              `gorm:"primaryKey" json:"id"`
-	CampaignID     int64              `gorm:"not null;index" json:"campaign_id"`
-	Status         WorkflowTaskStatus `gorm:"type:TINYINT;not null;default:0;index" json:"status"`
-	Budget         int64              `gorm:"not null;default:0" json:"budget"`
-	SpentBudget    int64              `gorm:"not null;default:0" json:"spent_budget"`
-	StartTime      time.Time          `gorm:"index" json:"start_time"`
-	EndTime        time.Time          `gorm:"index" json:"end_time"`
-	IdempotencyKey string             `gorm:"size:128;not null;uniqueIndex" json:"idempotency_key"`
-	RetryCount     int                `gorm:"not null;default:0" json:"retry_count"`
-	MaxRetries     int                `gorm:"not null;default:3" json:"max_retries"`
-	ErrorMessage   string             `gorm:"size:512" json:"error_message"`
-	CreateTime     time.Time          `gorm:"column:create_time;autoCreateTime" json:"create_time"`
-	ModifyTime     time.Time          `gorm:"column:modify_time;autoUpdateTime" json:"modify_time"`
+	ID          int64              `gorm:"primaryKey" json:"id"`
+	CampaignID  int64              `gorm:"not null;index" json:"campaign_id"`
+	Status      WorkflowTaskStatus `gorm:"type:TINYINT;not null;default:0;index" json:"status"`
+	Budget      int64              `gorm:"not null;default:0" json:"budget"`
+	SpentBudget int64              `gorm:"not null;default:0" json:"spent_budget"`
+	StartTime   time.Time          `gorm:"index" json:"start_time"`
+	// PredictedEndTime is the planned window end chosen when the task is created.
+	PredictedEndTime time.Time `gorm:"column:predicted_end_time;index" json:"predicted_end_time"`
+	// RealEndTime is set when the task reaches success or failure.
+	RealEndTime *time.Time `gorm:"column:real_end_time;index" json:"real_end_time"`
+
+	IdempotencyKey string    `gorm:"size:128;not null;uniqueIndex" json:"idempotency_key"`
+	RetryCount     int       `gorm:"not null;default:0" json:"retry_count"`
+	MaxRetries     int       `gorm:"not null;default:3" json:"max_retries"`
+	ErrorMessage   string    `gorm:"size:512" json:"error_message"`
+	CreateTime     time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
+	ModifyTime     time.Time `gorm:"column:modify_time;autoUpdateTime" json:"modify_time"`
 }
 
 func (t *WorkflowTask) BeforeSave(*gorm.DB) error {

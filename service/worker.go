@@ -186,7 +186,7 @@ func workflowIsDue(
 	now time.Time,
 ) bool {
 	return task.Status == models.WorkflowTaskStatusPending &&
-		!task.StartTime.After(now) && task.EndTime.After(now) &&
+		!task.StartTime.After(now) && task.PredictedEndTime.After(now) &&
 		campaign.EndTime.After(now)
 }
 
@@ -291,12 +291,12 @@ func (w *Worker) nextTaskForCampaign(
 		return models.WorkflowTask{}, false, err
 	}
 	return models.WorkflowTask{
-		CampaignID:     campaign.ID,
-		Status:         models.WorkflowTaskStatusPending,
-		Budget:         budget,
-		StartTime:      startAt,
-		EndTime:        startAt.Add(duration),
-		IdempotencyKey: fmt.Sprintf("campaign-%d-delivery-%d", campaign.ID, sequence+1),
+		CampaignID:       campaign.ID,
+		Status:           models.WorkflowTaskStatusPending,
+		Budget:           budget,
+		StartTime:        startAt,
+		PredictedEndTime: startAt.Add(duration),
+		IdempotencyKey:   fmt.Sprintf("campaign-%d-delivery-%d", campaign.ID, sequence+1),
 	}, true, nil
 }
 
@@ -345,8 +345,7 @@ func workflowWindow(
 	duration := WorkflowPeriod
 
 	if !isFirst {
-		if previous.Status != models.WorkflowTaskStatusSuccess &&
-			previous.Status != models.WorkflowTaskStatusFailed {
+		if !previous.Status.IsTerminal() {
 			return time.Time{}, 0, false
 		}
 
